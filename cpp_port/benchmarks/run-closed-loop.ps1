@@ -8,9 +8,13 @@ param(
     [ValidateRange(0.25, 2)][double]$Scale = 1,
     [ValidateRange(2, 50)][double]$CadenceMs = 8,
     [ValidateRange(1, 50)][double]$InferenceDelayMs = 5,
-    [ValidateSet('clean', 'linear', 'occlusion', 'dropout', 'shake', 'crossing')][string]$Scenario = 'clean',
+    [ValidateSet('clean', 'linear', 'occlusion', 'dropout', 'shake', 'crossing', 'handoff')][string]$Scenario = 'clean',
     [ValidateSet('cuda', 'tensorrt')][string]$Provider = 'tensorrt',
     [switch]$SkipBuildAndTests,
+    [switch]$HoldFire,
+    [switch]$RecoilDisturbance,
+    [switch]$TrackingOff,
+    [string]$RecoilProfiles,
     [string]$Config,
     [string]$Output
 )
@@ -39,6 +43,10 @@ $argsForRunner = @('--mode', $Mode, '--output', $Output, '--provider', $Provider
     '--speed', $Speed, '--scale', $Scale, '--cadence-ms', $CadenceMs,
     '--inference-delay-ms', $InferenceDelayMs, '--scenario', $Scenario)
 if ($Config) { $argsForRunner += @('--config', (Resolve-Path -LiteralPath $Config).Path) }
+if ($HoldFire) { $argsForRunner += '--hold-fire' }
+if ($RecoilDisturbance) { $argsForRunner += '--recoil-disturbance' }
+if ($TrackingOff) { $argsForRunner += '--tracking-off' }
+if ($RecoilProfiles) { $argsForRunner += @('--recoil-profiles', (Resolve-Path -LiteralPath $RecoilProfiles).Path) }
 $previousPath = $env:PATH
 try {
     $env:PATH = (Join-Path $cudaRoot 'bin') + ';' + $previousPath

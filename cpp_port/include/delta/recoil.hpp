@@ -1,5 +1,7 @@
 #pragma once
 
+#include "delta/recoil_aim_offset.hpp"
+
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -115,6 +117,7 @@ private:
     bool pending_clear_requested_ = false;
     RecoilMode last_mode_ = RecoilMode::Legacy;
     std::string last_selected_profile_id_;
+    RecoilAimOffsetIntegrator aim_offset_;
 };
 
 }  // namespace delta

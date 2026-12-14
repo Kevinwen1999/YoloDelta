@@ -23,6 +23,8 @@ struct ReplayFrame {
 };
 
 struct ReplayResult {
+    RecoilRuntimeState recoil{};
+    std::pair<double, double> recoil_tracking_offset{};
     DebugPreviewSnapshot preview{};
     std::optional<CommandPacket> command;
     DisplayRateServoState servo{};

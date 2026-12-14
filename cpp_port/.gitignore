@@ -14,6 +14,9 @@
 /build-cuda-*/
 /third_party/
 /tests/*
+!/tests/test_recoil_tracking.cpp
+!/tests/test_recoil_aim_offset.cpp
+!/tests/fixtures/
 !/tests/test_benchmark.cpp
 !/tests/check_benchmark_report.cjs
 !/tests/check_closed_loop_report.cjs

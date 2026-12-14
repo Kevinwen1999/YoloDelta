@@ -1,4 +1,5 @@
 #include "delta/recoil.hpp"
+#include "delta/recoil_output.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -471,6 +472,20 @@ RecoilSchedulerUpdate RecoilScheduler::tick(
     state_.selected_profile_id = runtime.selected_recoil_profile_id;
     update.clear_pending = pending_clear_requested_;
     pending_clear_requested_ = false;
+    if (runtime.recoil_mode == RecoilMode::AdvancedProfile && update.clear_pending)
+        aim_offset_.reset();
+    const auto offset = aim_offset_.update(RecoilAimOffsetContext{
+        .enabled = runtime.recoil_mode == RecoilMode::AdvancedProfile
+            ? active : recoilAimOffsetEnabled(runtime),
+        .has_target = true,
+        .recoil_mode = runtime.recoil_mode,
+        .recoil_trigger_active = trigger_pressed,
+        .legacy_rate_y_px_s = legacyRecoilRate(runtime),
+        .advanced_delta = update.delta,
+        .now = now,
+    });
+    state_.aim_offset_x = offset.offset_x;
+    state_.aim_offset_y = offset.offset_y;
     update.state = state_;
     return update;
 }

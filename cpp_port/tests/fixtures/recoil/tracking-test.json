@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "id": "tracking-test",
+  "name": "Tracking regression",
+  "scale_factor": 1,
+  "horizontal_scale_factor": 1,
+  "fire_interval_ms": 50,
+  "images": [{"id": "test-image", "name": "Synthetic pattern"}],
+  "steps": [
+    {"pattern_x": 0, "pattern_y": 0, "duration_ms": 50},
+    {"pattern_x": -10, "pattern_y": -20, "duration_ms": 50}
+  ]
+}

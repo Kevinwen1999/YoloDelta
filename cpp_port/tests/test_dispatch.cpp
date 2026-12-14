@@ -15,6 +15,25 @@ int main() {
 #endif
     try {
         {
+            delta::SharedState shared;
+            const auto start = delta::SteadyClock::time_point(std::chrono::seconds(1));
+            delta::noteCommandDeliveryLocked(shared, {.dx=7, .dy=12,
+                .completed_at=start+std::chrono::milliseconds(10), .movement_sent=true,
+                .recoil_dx=2, .recoil_dy=12});
+            auto motion=shared.delivered_motion.between(start,start+std::chrono::milliseconds(10));
+            if(!motion || (*motion)[0]!=5 || (*motion)[1]!=0)
+                throw std::runtime_error("Recoil compensation must not be counted as target-following camera motion");
+            delta::noteCommandDeliveryLocked(shared, {.completed_at=start+std::chrono::milliseconds(20), .recoil_dy=3});
+            motion=shared.delivered_motion.between(start+std::chrono::milliseconds(10),start+std::chrono::milliseconds(20));
+            if(!motion || (*motion)[1]!=-3)
+                throw std::runtime_error("Opposing tracking and recoil must retain their decomposition even when net output is zero");
+            delta::noteCommandDeliveryLocked(shared, {.dy=10,
+                .completed_at=start+std::chrono::milliseconds(30), .movement_sent=false, .recoil_dy=10});
+            motion=shared.delivered_motion.between(start+std::chrono::milliseconds(20),start+std::chrono::milliseconds(30));
+            if(!motion || (*motion)[1]!=0)
+                throw std::runtime_error("Failed output must not invent delivered compensation");
+        }
+        {
             delta::RuntimeConfig config;
             config.calibrated_control_enable = true;
             const auto click_counts = [](const delta::RuntimeConfig& cfg) {

@@ -18,10 +18,15 @@ inline void decayDispatchFeedbackLocked(SharedState& shared) {
     }
 }
 inline void noteCommandDeliveryLocked(SharedState& shared,const CommandDelivery& delivery) {
-    if(!delivery.movement_sent || (delivery.dx==0 && delivery.dy==0)) {
+    if((!delivery.movement_sent && (delivery.dx!=0 || delivery.dy!=0)) ||
+        (delivery.dx==0 && delivery.dy==0 && delivery.recoil_dx==0 && delivery.recoil_dy==0)) {
         decayDispatchFeedbackLocked(shared);return;
     }
-    shared.delivered_motion.note(delivery.completed_at, delivery.dx, delivery.dy);
+    // Recoil compensation cancels an external camera disturbance. Counting it
+    // as target-following camera motion invents target velocity and amplifies it.
+    const int tracking_dx = delivery.dx - delivery.recoil_dx;
+    const int tracking_dy = delivery.dy - delivery.recoil_dy;
+    shared.delivered_motion.note(delivery.completed_at, tracking_dx, tracking_dy);
     const auto update=[](float previous,float sample,float alpha){return previous+(sample-previous)*alpha;};
     if(delivery.command.cmd_generated!=SteadyClock::time_point{} && !delivery.command.synthetic_servo) {
         const float latency=std::max(0.0F,std::chrono::duration<float>(delivery.completed_at-delivery.command.cmd_generated).count());
@@ -29,8 +34,8 @@ inline void noteCommandDeliveryLocked(SharedState& shared,const CommandDelivery&
     }
     if(shared.ctrl_last_send_tick!=SteadyClock::time_point{}) {
         const float dt=std::max(1e-4F,std::chrono::duration<float>(delivery.completed_at-shared.ctrl_last_send_tick).count());
-        const float vx=std::clamp(delivery.dx/dt,-kDispatchVelocityLimitPxS,kDispatchVelocityLimitPxS);
-        const float vy=std::clamp(delivery.dy/dt,-kDispatchVelocityLimitPxS,kDispatchVelocityLimitPxS);
+        const float vx=std::clamp(tracking_dx/dt,-kDispatchVelocityLimitPxS,kDispatchVelocityLimitPxS);
+        const float vy=std::clamp(tracking_dy/dt,-kDispatchVelocityLimitPxS,kDispatchVelocityLimitPxS);
         shared.ctrl_sent_vx_ema.store(update(shared.ctrl_sent_vx_ema.load(std::memory_order_relaxed),vx,.30F),std::memory_order_relaxed);
         shared.ctrl_sent_vy_ema.store(update(shared.ctrl_sent_vy_ema.load(std::memory_order_relaxed),vy,.30F),std::memory_order_relaxed);
     }

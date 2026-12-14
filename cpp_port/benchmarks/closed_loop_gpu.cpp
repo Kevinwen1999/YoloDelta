@@ -6,6 +6,7 @@
 #include "observation_replay.hpp"
 #include "delta/app.hpp"
 #include "delta/dispatch.hpp"
+#include "delta/recoil_output.hpp"
 #include "delta/timing.hpp"
 
 #include <cuda_runtime.h>
@@ -115,6 +116,9 @@ void checkSourceLabels(const std::filesystem::path& path,UINT width,UINT height,
 }
 struct SceneParameters {
     bool visible=false;
+    bool hold_fire=false;
+    bool recoil_disturbance=false;
+    bool tracking_off=false;
     int frames=200;
     double speed=1500,scale=1,cadence_ms=8,inference_delay_ms=5;
     double transport_delay_ms=1,hfov_deg=70,vfov_deg=70,mouse_radians_per_count=.0007;
@@ -135,6 +139,12 @@ public:
         SceneParameters params,std::filesystem::path output)
         :config_(std::move(config)),runtime_(runtime),image_(std::move(image)),background_(std::move(background)),
          box_(box),body_box_(body_box),head_box_(head_box),params_(std::move(params)),output_(std::move(output)) {
+        output_recoil_=std::make_unique<delta::RecoilScheduler>(config_);
+        if(params_.hold_fire && runtime_.recoil_mode==delta::RecoilMode::AdvancedProfile) {
+            std::string error;
+            disturbance_profile_=delta::loadRecoilProfile(config_,runtime_.selected_recoil_profile_id,error);
+            if(!disturbance_profile_)throw std::runtime_error(error);
+        }
         if(box_[0]<0 || box_[1]<0 || box_[2]>static_cast<int>(image_.width)
             || box_[3]>static_cast<int>(image_.height) || box_[2]-box_[0]<8 || box_[3]-box_[1]<8)
             throw std::invalid_argument("Sprite box lies outside image");
@@ -236,10 +246,11 @@ public:
         const std::size_t natural_detections=inference.detections.size();
         const bool injected_drop=params_.scenario=="dropout"
             && render_ms>=400 && render_ms<560;
-        if(injected_drop)inference.detections.clear();
+        if(injected_drop || params_.tracking_off)inference.detections.clear();
         // Logical availability is independent of inference wall time.
         advance(render_ms+params_.inference_delay_ms);
         delta::ReplayFrame out;out.now=tick(render_ms+params_.inference_delay_ms);
+        out.toggles.left_pressed=out.toggles.recoil_tune_fallback=params_.hold_fire;
         out.frame.capture=crop;out.frame.width=crop.width;out.frame.height=crop.height;
         out.frame.source_id=gpu_frame.source_id;out.frame.source_present=gpu_frame.source_present;
         out.frame.acquire_started=gpu_frame.acquire_started;out.frame.frame_ready=gpu_frame.frame_ready;
@@ -258,7 +269,7 @@ public:
             {"truth_head_aim",{head_x,head_y}},{"normalized_aim_error",frame_error},
             {"reticle_within_target",delta::bench::sceneContains(identity_box,config_.screen_w/2.0,config_.screen_h/2.0)},
             {"truth_box",identity_box},
-            {"truth_boxes",Json::array({{{"id",1},{"bbox",identity_box}}})},
+            {"truth_boxes",Json::array({{{"id",primaryIdentity(render_ms)},{"bbox",identity_box}}})},
             {"capture",{crop.left,crop.top,crop.width,crop.height}},{"image",png},
             {"inference_wall_ms",std::chrono::duration<double,std::milli>(wall_end-wall_start).count()},
             {"detections",out.detections.size()},{"natural_detections",natural_detections},
@@ -299,6 +310,9 @@ public:
             current_["detector_boxes"].push_back({{"bbox",detection.bbox},{"cls",detection.cls},
                 {"selected",detection.selected}});
         current_["output_ready"]=result.output_ready;
+        current_["recoil_offset_counts"]={result.recoil.aim_offset_x,result.recoil.aim_offset_y};
+        current_["recoil_tracking_offset_counts"]={result.recoil_tracking_offset.first,result.recoil_tracking_offset.second};
+        current_["recoil_profile_error"]=result.recoil.error;
         current_["selected_truth_id"]=selected_truth_id_;
         current_["selected_class"]=selected_cls_;
         current_["motion_decision"]=result.motion_decision;
@@ -329,7 +343,7 @@ public:
 private:
     void addClassRegions(Json& state,double x,double y,double secondary_x)const {
         for(auto& truth:state["truth_boxes"]) {
-            const double center=truth["id"]==1?x:secondary_x;
+            const double center=params_.scenario!="crossing" || truth["id"]==1?x:secondary_x;
             truth["body_bbox"]=delta::bench::projectIdentityBox(body_box_,body_box_,box_,center,y,params_.scale);
             truth["head_bbox"]=delta::bench::projectIdentityBox(head_box_,head_box_,box_,center,y,params_.scale);
         }
@@ -362,7 +376,7 @@ private:
             {"external_yaw_rad",shake},{"external_pitch_rad",shake_y},
             {"target_center",{x,y}},{"truth_body_aim",{body.first,body.second}},
             {"truth_head_aim",{head.first,head.second}},{"truth_aim",{body.first,body.second}},
-            {"truth_box",box},{"truth_boxes",Json::array({{{"id",1},{"bbox",box}}})},
+            {"truth_box",box},{"truth_boxes",Json::array({{{"id",primaryIdentity(at)},{"bbox",box}}})},
             {"normalized_aim_error",delta::bench::normalizedSceneError(box,body.first,body.second,config_.screen_w/2.0,config_.screen_h/2.0)},
             {"reticle_within_target",delta::bench::sceneContains(box,config_.screen_w/2.0,config_.screen_h/2.0)},
             {"device_output",false},{"scenario",params_.scenario},
@@ -482,7 +496,7 @@ private:
             const auto natural=inference.detections.size();
             const bool injected=params_.scenario=="dropout" && state["world_update_ms"].get<double>()>=400
                 && state["world_update_ms"].get<double>()<560;
-            if(injected)inference.detections.clear();
+            if(injected || params_.tracking_off)inference.detections.clear();
             const std::string png="frames/"+std::to_string(index_+1)+".png";
             std::vector<std::uint8_t> bgra(static_cast<std::size_t>(captured->width)*captured->height*4);
             for(std::size_t i=0;i<captured->bgr.size()/3;++i) {
@@ -506,6 +520,7 @@ private:
             state["image"]=png;state["detections"]=inference.detections.size();state["natural_detections"]=natural;
             state["injected_detection_drop"]=injected;
             delta::ReplayFrame out;out.frame=std::move(*captured);out.detections=std::move(inference.detections);
+            out.toggles.left_pressed=out.toggles.recoil_tune_fallback=params_.hold_fire;
             {std::lock_guard lock(realtime_mutex_);
                 out.now=tick(elapsed());out.dispatch_feedback=std::move(pending_feedback_);pending_feedback_.clear();
                 state["available_ms"]=ms(out.now);state["applied_movement"]=applied_since_frame_;
@@ -518,14 +533,31 @@ private:
         }
     }
     struct Movement {double time_ms,scheduled_ms,observation_ms,expiry_ms;
-        int dx,dy,truth_id,aim_class;std::uint64_t source_id;};
+        int dx,dy,truth_id,aim_class;std::uint64_t source_id;bool recoil_only=false;};
+    std::pair<double,double> recoilDisplacement(double at_ms)const {
+        if(!params_.recoil_disturbance || !params_.hold_fire)return {};
+        if(runtime_.recoil_mode==delta::RecoilMode::Legacy)
+            return {0,at_ms*.001*delta::legacyRecoilRate(runtime_)};
+        const auto& profile=*disturbance_profile_;
+        double remaining=at_ms;
+        std::size_t index=0;
+        while(index+1<profile.steps.size() && remaining>=profile.steps[index].duration_ms)
+            remaining-=profile.steps[index++].duration_ms;
+        double x=profile.steps[index].pattern_x,y=profile.steps[index].pattern_y;
+        if(index+1<profile.steps.size()) {
+            const double fraction=remaining/profile.steps[index].duration_ms;
+            x+=(profile.steps[index+1].pattern_x-x)*fraction;
+            y+=(profile.steps[index+1].pattern_y-y)*fraction;
+        }
+        return {-x*profile.horizontal_scale_factor,-y*profile.scale_factor};
+    }
     double externalYaw(double at_ms)const {
-        if(params_.scenario!="shake" || at_ms<400 || at_ms>=700)return 0;
-        return .05*std::sin(at_ms*.12);
+        return -recoilDisplacement(at_ms).first*params_.mouse_radians_per_count +
+            (params_.scenario=="shake" && at_ms>=400 && at_ms<700 ? .05*std::sin(at_ms*.12) : 0);
     }
     double externalPitch(double at_ms)const {
-        if(params_.scenario!="shake" || at_ms<400 || at_ms>=700)return 0;
-        return .03*std::cos(at_ms*.15);
+        return -recoilDisplacement(at_ms).second*params_.mouse_radians_per_count +
+            (params_.scenario=="shake" && at_ms>=400 && at_ms<700 ? .03*std::cos(at_ms*.15) : 0);
     }
     void render(int left,int top,int width,int height,double at_ms,std::optional<int> secondary_left={},
         std::optional<double> yaw={},std::optional<double> pitch={}) {
@@ -578,7 +610,11 @@ private:
             auto event=queued_.front();queued_.erase(queued_.begin());applyMove(event);
         }
     }
+    int primaryIdentity(double at_ms)const {
+        return params_.scenario=="handoff" && at_ms>=600 ? 2 : 1;
+    }
     double worldAngle(double at_ms,double fx)const {
+        if(params_.scenario=="handoff")return std::atan((at_ms<600 ? -100.0 : 120.0)/fx);
         if(params_.scenario=="linear")return delta::bench::constantAngularTargetAngle(at_ms,params_.speed,fx);
         const double phase=std::fmod(at_ms*params_.speed/1000.0,1000.0);
         const double independent_x=phase<=500?phase-250:750-phase;
@@ -611,30 +647,47 @@ private:
                 config_.screen_w/2.0,config_.screen_h/2.0)},
             {"within_target_region",delta::bench::sceneContains(identity_box,config_.screen_w/2.0,config_.screen_h/2.0)},
             {"selected_truth_id",event.truth_id},{"aim_class",event.aim_class},
+            {"intended_truth_id",primaryIdentity(event.time_ms)},
+            {"synthetic_recoil",event.recoil_only},
             {"past_loss_deadline",std::isfinite(event.expiry_ms) && event.time_ms>event.expiry_ms}};
         movements.push_back(item);applied_since_frame_.push_back(item);
     }
     void schedule(double at_ms,std::optional<delta::CommandPacket> incoming) {
-        const auto result=scheduler_.step(tick(at_ms),systemTick(at_ms),std::move(incoming),servo_,runtime_,
+        auto result=scheduler_.step(tick(at_ms),systemTick(at_ms),std::move(incoming),servo_,runtime_,
             1000.0/control_period_ms_,allowed_,true);
         if(result.rejected_prediction)dispatch_rejections.push_back({{"source_id",result.rejected_prediction->source_id},
             {"at_ms",at_ms},{"expires_ms",ms(result.rejected_prediction->expires_at)},
             {"reason","prediction_dispatch_budget"}});
+        const bool virtual_active=delta::recoilTrackingOwnsOutput(runtime_,allowed_,true);
+        const auto profile=output_recoil_->tick(runtime_,params_.hold_fire,params_.hold_fire,false,tick(at_ms));
+        const int legacy=output_legacy_.step(runtime_,virtual_active,true,params_.hold_fire,false,tick(at_ms),
+            allowed_ && delta::calibratedLegacyRecoilEnabled(runtime_));
+        const auto output=delta::mixRecoilOutput(runtime_,result.command?result.command->dx:0,
+            result.command?result.command->dy:0,virtual_active?0:profile.delta.dx,
+            legacy+(virtual_active?0:profile.delta.dy));
+        if(!result.command && (output.dx || output.dy || output.recoil_dx || output.recoil_dy))
+            result.command=delta::CommandPacket{.cmd_generated=tick(at_ms),.synthetic_recoil=true,
+                .observation_time=tick(at_ms)};
         if(!result.command) {
             if(!result.deferred)pending_feedback_.push_back(delta::CommandDelivery{.completed_at=tick(at_ms)});
             return;
         }
         if(!delta::commandFreshAt(*result.command,tick(at_ms),runtime_.command_max_observation_age_ms))return;
+        result.command->dx=output.dx;result.command->dy=output.dy;
         const auto selection=selection_by_source_.find(result.command->source_id);
-        if(selection==selection_by_source_.end())throw std::runtime_error("Dispatched command has no source-frame identity record");
+        if(selection==selection_by_source_.end() && !result.command->synthetic_recoil)
+            throw std::runtime_error("Dispatched command has no source-frame identity record");
         const auto steps=transform_.apply(result.command->dx,result.command->dy);
         pending_feedback_.push_back(delta::CommandDelivery{.command=*result.command,
-            .dx=result.command->dx,.dy=result.command->dy,.completed_at=tick(at_ms),.movement_sent=!steps.empty()});
+            .dx=result.command->dx,.dy=result.command->dy,.completed_at=tick(at_ms),.movement_sent=!steps.empty(),
+            .recoil_dx=output.recoil_dx,.recoil_dy=output.recoil_dy});
         for(const auto& [dx,dy]:steps)
             queued_.push_back({at_ms+params_.transport_delay_ms,at_ms,ms(result.command->observation_time),
                 result.command->expires_at==delta::SteadyClock::time_point{}
                     ?std::numeric_limits<double>::infinity():ms(result.command->expires_at),
-                dx,dy,selection->second.first,selection->second.second,result.command->source_id});
+                dx,dy,selection==selection_by_source_.end()?-1:selection->second.first,
+                selection==selection_by_source_.end()?-1:selection->second.second,
+                result.command->source_id,result.command->synthetic_recoil});
     }
     delta::StaticConfig config_;delta::RuntimeConfig runtime_;Image image_,background_;
     std::filesystem::path output_;
@@ -646,6 +699,9 @@ private:
     std::vector<delta::CommandDelivery> pending_feedback_;
     delta::DisplayRateServoState servo_{};
     delta::AimCommandScheduler scheduler_;delta::MouseSenderConfig sender_{};
+    delta::LegacyRecoilOutput output_legacy_;
+    std::unique_ptr<delta::RecoilScheduler> output_recoil_;
+    std::optional<delta::RecoilProfile> disturbance_profile_;
     delta::MouseMovementTransform transform_;
     std::unique_ptr<delta::IInferenceEngine> engine_;void* device_=nullptr;
     std::vector<std::uint8_t> full_,cropped_;std::vector<Movement> queued_;
@@ -740,6 +796,9 @@ int main(int argc,char** argv) {
         for(int i=1;i<argc;++i) {
             const std::string key=argv[i];auto value=[&](){if(++i>=argc)throw std::invalid_argument("Missing "+key);return std::string(argv[i]);};
             if(key=="--mode") {const auto mode=value();if(mode!="controlled" && mode!="visible")throw std::invalid_argument("Mode must be controlled or visible");params.visible=mode=="visible";}
+            else if(key=="--hold-fire")params.hold_fire=true;
+            else if(key=="--recoil-disturbance")params.recoil_disturbance=true;
+            else if(key=="--tracking-off")params.tracking_off=true;
             else if(key=="--image")image=value();else if(key=="--background")background=value();
             else if(key=="--output")output=value();
             else if(key=="--frames")params.frames=std::stoi(value());else if(key=="--speed")params.speed=std::stod(value());
@@ -754,12 +813,20 @@ int main(int argc,char** argv) {
             else if(key=="--mouse-radians-per-count")params.mouse_radians_per_count=std::stod(value());
             else if(key=="--scenario")params.scenario=value();
             else if(key=="--gpu-device")config.onnx_cuda_device_id=std::stoi(value());
+            else if(key=="--recoil-profiles")config.recoil_profiles_dir=value();
             else if(key=="--provider")config.onnx_provider=value();
             else if(key=="--config"){std::ifstream file(value());if(!file)throw std::runtime_error("Cannot open config");Json json;file>>json;runtime=delta::bench::runtimeFromJson(json);}
             else if(key=="--box") {
                 const std::string input=value();if(std::sscanf(input.c_str(),"%d,%d,%d,%d",&box[0],&box[1],&box[2],&box[3])!=4)
                     throw std::invalid_argument("--box needs x1,y1,x2,y2");
-            } else if(key=="--help") {std::cout<<"delta_closed_loop_gpu --output NEW_DIRECTORY [--mode controlled|visible] [--image FILE] [--background FILE] [--box x1,y1,x2,y2] [--frames 200] [--speed 1500] [--scale 1] [--cadence-ms 8] [--scenario clean|linear|occlusion|dropout|shake|crossing] [--config FILE] [--gpu-device 1]\n";return 0;}
+            } else if(key=="--help") {
+                std::cout<<"delta_closed_loop_gpu --output NEW_DIRECTORY [--mode controlled|visible] "
+                    "[--image FILE] [--background FILE] [--box x1,y1,x2,y2] [--frames 200] [--speed 1500] "
+                    "[--scale 1] [--cadence-ms 8] [--scenario clean|linear|occlusion|dropout|shake|crossing|handoff] "
+                    "[--config FILE] [--gpu-device 1] [--hold-fire] [--recoil-profiles DIRECTORY] "
+                    "[--recoil-disturbance] [--tracking-off]\n";
+                return 0;
+            }
             else throw std::invalid_argument("Unknown argument "+key);
         }
         if(image.empty() || output.empty() || params.frames<10 || params.frames>10000
@@ -774,7 +841,8 @@ int main(int argc,char** argv) {
             || !std::isfinite(params.vfov_deg) || params.vfov_deg<20 || params.vfov_deg>150
             || !std::isfinite(params.mouse_radians_per_count) || params.mouse_radians_per_count<=0 || params.mouse_radians_per_count>.05
             || (params.scenario!="clean" && params.scenario!="occlusion" && params.scenario!="dropout"
-                && params.scenario!="shake" && params.scenario!="crossing" && params.scenario!="linear"))
+                && params.scenario!="shake" && params.scenario!="crossing" && params.scenario!="linear"
+                && params.scenario!="handoff"))
             throw std::invalid_argument("Provide image, new output directory, 10..10000 frames and speed 0..6000");
         if(std::filesystem::exists(output))throw std::invalid_argument("Output directory already exists");
         if(params.visible) {
@@ -807,7 +875,10 @@ int main(int argc,char** argv) {
             {"scene",{{"image",image.string()},{"viewport",{config.screen_w,config.screen_h}},
                 {"background",background.string()},{"sprite_box",box},
                 {"speed_px_s",params.speed},{"scale",params.scale},{"scenario",params.scenario},
-                {"motion_model",params.scenario=="linear"?"constant_angular_velocity":"triangle_wave_500px_legs"},
+                {"hold_fire",params.hold_fire},{"recoil_profiles_dir",config.recoil_profiles_dir},
+                {"recoil_disturbance",params.recoil_disturbance},{"tracking_off",params.tracking_off},
+                {"motion_model",params.scenario=="handoff"?"identity_handoff_at_600ms":
+                    params.scenario=="linear"?"constant_angular_velocity":"triangle_wave_500px_legs"},
                 {"crossing_distractor_visible_after_ms",40},
                 {"horizontal_fov_deg",params.hfov_deg},{"vertical_fov_deg",params.vfov_deg},
                 {"mouse_radians_per_count",params.mouse_radians_per_count},
@@ -830,7 +901,7 @@ int main(int argc,char** argv) {
             inference_times.push_back(frame["inference_wall_ms"].get<double>());
             for(const auto& applied:frame["applied_movement"]) {
                 const int id=applied["selected_truth_id"].get<int>();
-                if(id>=0 && id!=1) {wrong_time_ms+=sampled_interval;break;}
+                if(id>=0 && id!=applied.value("intended_truth_id",1)) {wrong_time_ms+=sampled_interval;break;}
             }
         }
         for(const auto& movement:scene.movements) {
@@ -838,7 +909,7 @@ int main(int argc,char** argv) {
             inside+=movement["within_target_region"].get<bool>();
             application_ages.push_back(movement["observation_to_applied_ms"].get<double>());
             wrong+=movement["selected_truth_id"].get<int>()>=0
-                && movement["selected_truth_id"].get<int>()!=1;
+                && movement["selected_truth_id"].get<int>()!=movement.value("intended_truth_id",1);
             past_deadline+=movement["past_loss_deadline"].get<bool>();
         }
         const double frame_count=static_cast<double>(std::max<std::size_t>(1,scene.rows.size()));
@@ -866,6 +937,7 @@ int main(int argc,char** argv) {
             for(std::size_t i=1;i<scene.rows.size();++i)present_intervals.push_back(
                 scene.rows[i]["presented_ms"].get<double>()-scene.rows[i-1]["presented_ms"].get<double>());
             for(const auto& movement:scene.movements) {
+                if(movement.value("synthetic_recoil",false))continue;
                 const auto& source=scene.rows.at(movement["scene_state_id"].get<std::size_t>()-1);
                 inference_dispatch.push_back(movement["scheduled_ms"].get<double>()-source["inference_completed_ms"].get<double>());
                 tracking_dispatch.push_back(movement["scheduled_ms"].get<double>()-source["tracking_completed_ms"].get<double>());
@@ -894,6 +966,7 @@ int main(int argc,char** argv) {
                 validity_reasons.push_back("invalid frame stage order");
         }
         for(const auto& movement:scene.movements) {
+            if(movement.value("synthetic_recoil",false))continue;
             const auto source_id=movement["scene_state_id"].get<std::size_t>();
             if(source_id<1 || source_id>scene.rows.size())
                 validity_reasons.push_back("movement has no source scene frame");

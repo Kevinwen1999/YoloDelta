@@ -216,6 +216,11 @@ int main() {
                 const auto encoded=delta::bench::encodeObservation(*input);
                 require(delta::bench::encodeObservation(delta::bench::decodeObservation(encoded))==encoded,
                     "Observation serialization must preserve exact tracking inputs and delivery feedback");
+                  auto firing = *input;
+                  firing.toggles.left_pressed = firing.toggles.recoil_tune_fallback = true;
+                  const auto firing_encoded = delta::bench::encodeObservation(firing);
+                  require(delta::bench::encodeObservation(delta::bench::decodeObservation(firing_encoded))==firing_encoded,
+                      "Visible recoil recordings must preserve held fire and F7");
             }
         }
         {
@@ -353,6 +358,11 @@ int main() {
                 "Initial selection and subsequent identity loss must be scored separately");
             require(identities["identity_switches"]==2 && identities["aim_point_changes"]==1,
                 "Ambiguous observations and head/body changes must not invent identity switches");
+            const auto handoff=delta::bench::scoreMovementIdentity(Json::array({
+                {{"selected_truth_id",1},{"intended_truth_id",1},{"aim_class",1}},
+                {{"selected_truth_id",2},{"intended_truth_id",2},{"aim_class",1}}}),1);
+            require(handoff["identity_switches"]==1 && handoff["wrong_movements_after_intended_acquisition"]==0,
+                "A declared identity handoff must count as a switch without being scored as wrong-target movement");
         }
         {
             auto aim=runtime;aim.head_x_ratio=.8F;aim.head_y_ratio=.2F;aim.body_y_ratio=.7F;
@@ -377,6 +387,7 @@ int main() {
             delta::AimCommandScheduler scheduler;
             delta::RuntimeConfig policy;
             policy.display_rate_servo_enable=true;
+            policy.calibrated_control_enable=false; // This case tests frame corrections, not rate-mode scheduling.
             policy.display_rate_servo_hz=100;
             policy.display_rate_servo_max_target_age_ms=35;
             const auto at=[](int ms){return delta::SteadyClock::time_point(std::chrono::milliseconds(1000+ms));};

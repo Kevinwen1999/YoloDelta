@@ -3,7 +3,8 @@
     "allow": [
       "Bash(xargs grep *)",
       "Bash(cmake --build --preset delta-native-cuda-debug)",
-      "PowerShell(Get-Command cmake -ErrorAction SilentlyContinue)"
+      "PowerShell(Get-Command cmake -ErrorAction SilentlyContinue)",
+      "Bash(python test.py)"
     ]
   }
 }

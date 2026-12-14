@@ -134,7 +134,7 @@ inline int aimModeTargetClass(const AimMode mode) {
 }
 
 struct StaticConfig {
-    std::string model_path = R"(C:\YOLO\Delta\runs\detect\train6\weights\best.onnx)";
+    std::string model_path = R"(C:\YOLO\Delta\runs\detect\train4\weights\best.onnx)";
     std::string onnxruntime_root;
     std::string cuda_root;
     std::string tensorrt_root;

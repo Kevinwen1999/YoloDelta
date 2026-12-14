@@ -12,7 +12,7 @@ template<class Clock> inline auto clockValue(std::int64_t value) {
 }
 inline Json encodeObservation(const ReplayFrame& input) {
     const auto& t=input.toggles;
-    if(t.mode!=1 || t.left_hold_engage || t.recoil_tune_fallback || t.left_pressed || t.right_pressed || t.x1_pressed)
+    if(t.mode!=1 || t.left_hold_engage || t.right_pressed || t.x1_pressed)
         throw std::invalid_argument("Observation recorder only supports the no-device mode-1 simulation toggle state");
     const auto& f=input.frame;
     Json out={{"now_ns",clockCount(input.now)},
@@ -25,9 +25,12 @@ inline Json encodeObservation(const ReplayFrame& input) {
     for(const auto& d:input.detections)out["detections"].push_back({{"bbox",d.bbox},{"x",d.x},{"y",d.y},{"cls",d.cls},{"conf",d.conf}});
     // Simulation always engages mode 1; reject unsupported toggles on import.
     out["mode"]=input.toggles.mode;
+    out["left_pressed"]=t.left_pressed;
+    out["recoil_tune_fallback"]=t.recoil_tune_fallback;
     for(const auto& d:input.dispatch_feedback)out["dispatch_feedback"].push_back({
         {"completed_ns",clockCount(d.completed_at)},{"generated_ns",clockCount(d.command.cmd_generated)},
-        {"synthetic_servo",d.command.synthetic_servo},{"dx",d.dx},{"dy",d.dy},{"sent",d.movement_sent}});
+        {"synthetic_servo",d.command.synthetic_servo},{"dx",d.dx},{"dy",d.dy},{"sent",d.movement_sent},
+        {"recoil_dx",d.recoil_dx},{"recoil_dy",d.recoil_dy}});
     return out;
 }
 inline ReplayFrame decodeObservation(const Json& value) {
@@ -42,6 +45,8 @@ inline ReplayFrame decodeObservation(const Json& value) {
     f.capture_time=clockValue<SystemClock>(value.at("capture_time_ns").get<std::int64_t>());
     f.timings.used_cached_frame=value.at("used_cached_frame").get<bool>();
     if(value.at("mode").get<int>()!=1)throw std::invalid_argument("Recorded simulation requires mode 1");
+    out.toggles.left_pressed=value.value("left_pressed",false);
+    out.toggles.recoil_tune_fallback=value.value("recoil_tune_fallback",false);
     for(const auto& d:value.at("detections"))out.detections.push_back({
         .bbox=d.at("bbox").get<std::array<int,4>>(),.x=d.at("x").get<float>(),.y=d.at("y").get<float>(),
         .cls=d.at("cls").get<int>(),.conf=d.at("conf").get<float>()});
@@ -51,6 +56,7 @@ inline ReplayFrame decodeObservation(const Json& value) {
         delivery.command.cmd_generated=clockValue<SteadyClock>(d.at("generated_ns").get<std::int64_t>());
         delivery.command.synthetic_servo=d.at("synthetic_servo").get<bool>();
         delivery.dx=d.at("dx").get<int>();delivery.dy=d.at("dy").get<int>();delivery.movement_sent=d.at("sent").get<bool>();
+        delivery.recoil_dx=d.value("recoil_dx",0);delivery.recoil_dy=d.value("recoil_dy",0);
         out.dispatch_feedback.push_back(delivery);
     }
     return out;

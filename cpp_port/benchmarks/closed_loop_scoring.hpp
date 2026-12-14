@@ -22,7 +22,7 @@ inline Json scoreMovementIdentity(const Json& movements,int intended_id) {
         if(id<0)continue;
         const int cls=movement.at("aim_class").get<int>();
         if(!initial)initial=id;
-        if(id==intended_id)acquired=true;
+        if(id==movement.value("intended_truth_id",intended_id))acquired=true;
         else if(acquired)++wrong_after;
         else ++wrong_before;
         if(previous && *previous!=id)++switches;

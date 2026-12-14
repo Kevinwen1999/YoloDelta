@@ -126,6 +126,8 @@ struct CommandDelivery {
     int dy = 0;
     SteadyClock::time_point completed_at{};
     bool movement_sent = false;
+    int recoil_dx = 0;
+    int recoil_dy = 0;
 };
 
 struct DispatchFeedbackSnapshot {

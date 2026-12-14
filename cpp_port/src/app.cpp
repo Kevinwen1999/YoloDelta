@@ -222,8 +222,6 @@ constexpr double kPerfLogIntervalSeconds = 1.0;
 constexpr double kCommandTimeoutSeconds = 0.10;
 constexpr double kMaxFrameAgeSeconds = 0.05;
 constexpr double kTargetTimeoutSeconds = 0.08;
-constexpr double kLegacyRecoilReferenceHz = 120.0;
-constexpr double kMaxRecoilIntegrateDtSeconds = 0.05;
 constexpr float kMinTrackDt = 1.0F / 240.0F;
 constexpr float kMaxTrackDt = 0.06F;
 constexpr float kMaxTrackSpeedPxS = 1800.0F;
@@ -1116,7 +1114,8 @@ DeltaApp::DeltaApp(StaticConfig config, RuntimeConfig runtime)
 }
 
 DeltaApp::DeltaApp(StaticConfig config, RuntimeConfig runtime, ReplayOnly)
-    : config_(std::move(config)), runtime_store_(std::move(runtime)) {
+    : config_(std::move(config)), runtime_store_(std::move(runtime)),
+      recoil_scheduler_(std::make_unique<RecoilScheduler>(config_)) {
     initializeSharedState();
 }
 
@@ -1408,7 +1407,6 @@ void DeltaApp::inferenceLoop(ITrackingReplay* replay) {
         PredictivePidController predictive_pid{};
         CalibratedController calibrated_controller{};
         SigmaDriftShaper sigma_drift{};
-        RecoilAimOffsetIntegrator recoil_aim_offset{};
 
         RuntimeConfig runtime = runtime_store_.snapshot();
         const auto configurePidControllers = [&](const RuntimeConfig& current) {
@@ -1481,7 +1479,6 @@ void DeltaApp::inferenceLoop(ITrackingReplay* replay) {
             predictive_pid.reset();
             calibrated_controller.reset();
             sigma_drift.reset();
-            recoil_aim_offset.reset();
             pid_settle_state.reset();
             last_pid_tick = pid_tick;
         };
@@ -1505,6 +1502,7 @@ void DeltaApp::inferenceLoop(ITrackingReplay* replay) {
                     {
                         std::lock_guard<std::mutex> lock(shared_.mutex);
                         replay_result.servo = shared_.display_rate_servo;
+                        replay_result.recoil = shared_.recoil;
                         replay_result.dispatch_feedback = {
                             shared_.cmd_send_latency_ema_s.load(std::memory_order_relaxed),
                             shared_.ctrl_sent_vx_ema.load(std::memory_order_relaxed),
@@ -1550,6 +1548,17 @@ void DeltaApp::inferenceLoop(ITrackingReplay* replay) {
                 }
                 previous_replay_tick = replay_frame->now;
                 shared_.toggles = replay_frame->toggles;
+                // Controlled-time equivalent of recoilLoop; no output device is
+                // constructed by replay. Run the production profile scheduler.
+                const auto recoil_update = recoil_scheduler_->tick(runtime_store_.snapshot(),
+                    shared_.toggles.recoil_tune_fallback, shared_.toggles.left_pressed,
+                    shared_.toggles.x1_pressed, replay_frame->now);
+                shared_.recoil = recoil_update.state;
+                if (recoil_update.clear_pending) {
+                    shared_.pending_recoil = {};
+                }
+                shared_.pending_recoil.dx += recoil_update.delta.dx;
+                shared_.pending_recoil.dy += recoil_update.delta.dy;
                 replay_result = {};
                 replay_result.preview.capture_region = replay_frame->frame.capture;
                 replay_result.preview.screen_center = center;
@@ -2279,7 +2288,6 @@ void DeltaApp::inferenceLoop(ITrackingReplay* replay) {
                 tracker->reset();
                 last_kalman_snap_count = 0;
                 target_lead_state.reset();
-                recoil_aim_offset.reset();
                 command_slot_.clear();
                 const auto now_system = systemNow();
                 int pending_cls = -1;
@@ -2481,7 +2489,6 @@ void DeltaApp::inferenceLoop(ITrackingReplay* replay) {
             } else if (!tracking_enabled || !tracker->initialized()) {
                 app_timings.tracker_update_s = secondsSince(tracker_start, SteadyClock::now());
                 target_lead_state.reset();
-                recoil_aim_offset.reset();
                 command_slot_.clear();
                 const int reset_crop_size = initialEffectiveCaptureCropSize(config_, runtime, toggles.right_pressed);
                 {
@@ -2759,34 +2766,28 @@ void DeltaApp::inferenceLoop(ITrackingReplay* replay) {
             }
             app_timings.aim_predict_s = secondsSince(aim_predict_start, SteadyClock::now());
 
-            const bool virtual_recoil_command_active = engage_active;
-            PendingRecoilDelta virtual_advanced_delta{};
-            if (runtime.recoil_virtual_aim_offset_enable
-                && virtual_recoil_command_active
-                && runtime.recoil_mode == RecoilMode::AdvancedProfile) {
+            const bool virtual_recoil_command_active =
+                recoilTrackingOwnsOutput(runtime, target_output_allowed, engage_active);
+            RecoilAimOffsetResult virtual_recoil{};
+            if (virtual_recoil_command_active) {
                 std::lock_guard<std::mutex> lock(shared_.mutex);
-                virtual_advanced_delta = shared_.pending_recoil;
-                shared_.pending_recoil = {};
+                // Firing progress survives target switches and tracking resets.
+                virtual_recoil.offset_x = shared_.recoil.aim_offset_x;
+                virtual_recoil.offset_y = shared_.recoil.aim_offset_y;
+                virtual_recoil.active = virtual_recoil.offset_x != 0 || virtual_recoil.offset_y != 0;
+                virtual_recoil.dx = static_cast<int>(std::lround(virtual_recoil.offset_x));
+                virtual_recoil.dy = static_cast<int>(std::lround(virtual_recoil.offset_y));
+                if (runtime.recoil_mode == RecoilMode::AdvancedProfile)
+                    shared_.pending_recoil = {};
             }
-            const double virtual_recoil_rate_y_px_s = std::abs(runtime.recoil_compensation_y_rate_px_s) > 1e-6F
-                ? static_cast<double>(runtime.recoil_compensation_y_rate_px_s)
-                : (static_cast<double>(runtime.recoil_compensation_y_px) * kLegacyRecoilReferenceHz);
-            const RecoilAimOffsetResult virtual_recoil = recoil_aim_offset.update(RecoilAimOffsetContext{
-                .enabled = runtime.recoil_virtual_aim_offset_enable,
-                .has_target = virtual_recoil_command_active,
-                .recoil_mode = runtime.recoil_mode,
-                .recoil_trigger_active = toggles.left_pressed || toggles.x1_pressed,
-                .legacy_rate_y_px_s = virtual_recoil_rate_y_px_s,
-                .advanced_delta = virtual_advanced_delta,
-                .now = now_tick,
-                .max_integrate_dt_s = kMaxRecoilIntegrateDtSeconds,
-            });
             if (virtual_recoil.active) {
-                predicted_x += static_cast<float>(virtual_recoil.dx);
-                aim_y += static_cast<float>(virtual_recoil.dy);
+                predicted_x += static_cast<float>(virtual_recoil.offset_x);
+                aim_y += static_cast<float>(virtual_recoil.offset_y);
                 desired_x = predicted_x - static_cast<float>(center.first);
                 desired_y = aim_y - static_cast<float>(center.second);
             }
+            if (replay) replay_result.recoil_tracking_offset =
+                {virtual_recoil.offset_x, virtual_recoil.offset_y};
 
             const auto aim_pid_start = SteadyClock::now();
             const float pid_dt = clamp(
@@ -3396,7 +3397,11 @@ void DeltaApp::controlLoop() {
             toggles = shared_.toggles;
             target_detected = shared_.target_found;
             target_output_allowed = shared_.detection_dampening_ready;
-            virtual_recoil_target_active = runtime.recoil_virtual_aim_offset_enable && target_detected && target_output_allowed;
+            const bool engaged = toggles.mode != 0 && isLeftHoldEngageSatisfied(
+                toggles.left_hold_engage, runtime.left_hold_engage_button,
+                toggles.left_pressed, toggles.right_pressed, toggles.x1_pressed);
+            virtual_recoil_target_active = recoilTrackingOwnsOutput(
+                runtime, target_detected && target_output_allowed, engaged);
             pending_recoil = shared_.pending_recoil;
             recoil_state = shared_.recoil;
             if (!virtual_recoil_target_active) {
@@ -3449,6 +3454,8 @@ void DeltaApp::controlLoop() {
         }
         const bool legacy_recoil_enabled = legacyRecoilEnabled(runtime);
         const bool recoil_trigger_pressed = toggles.left_pressed || toggles.x1_pressed;
+        const bool tracking_legacy_recoil = calibratedLegacyRecoilEnabled(runtime)
+            && target_command_allowed && target_engage_active;
         if (!cmd.has_value()) {
             if (advanced_recoil_pending) {
                 cmd = CommandPacket{
@@ -3471,7 +3478,8 @@ void DeltaApp::controlLoop() {
                     toggles.left_pressed,
                     toggles.right_pressed,
                     toggles.x1_pressed);
-                if (legacy_recoil_enabled && toggles.recoil_tune_fallback && target_ok && recoil_trigger_pressed && mode_ok && engage_ok) {
+                if ((tracking_legacy_recoil || (legacy_recoil_enabled && toggles.recoil_tune_fallback && target_ok))
+                    && recoil_trigger_pressed && mode_ok && engage_ok) {
                     cmd = CommandPacket{
                         .dx = 0,
                         .dy = 0,
@@ -3479,7 +3487,7 @@ void DeltaApp::controlLoop() {
                         .generated_at = command_wake_system,
                         .frame_time = command_wake_system,
                         .capture_time = command_wake_system,
-                        .target_detected = target_ok,
+                        .target_detected = target_ok || tracking_legacy_recoil,
                         .synthetic_recoil = true,
                         .trigger_fire = false,
                     };
@@ -3584,20 +3592,14 @@ void DeltaApp::controlLoop() {
                 || secondsSince(last_trigger_click, system_now) >= triggerbot_config.click_cooldown_s);
 
         const int recoil_step = legacy_recoil_output.step(runtime, virtual_recoil_target_active,
-            cmd->target_detected, recoil_trigger_pressed, trigger_will_click, SteadyClock::now());
-        dy = clamp(dy + recoil_step, -runtime.raw_max_step_y, runtime.raw_max_step_y);
-        const int base_dx_before_advanced = dx;
-        const int base_dy_before_advanced = dy;
-        if (advanced_recoil_pending) {
-            dx += pending_recoil.dx;
-            dy += pending_recoil.dy;
-        }
-        const int base_clamped_dx = clamp(base_dx_before_advanced, -runtime.raw_max_step_x, runtime.raw_max_step_x);
-        const int base_clamped_dy = clamp(base_dy_before_advanced, -runtime.raw_max_step_y, runtime.raw_max_step_y);
-        dx = clamp(dx, -runtime.raw_max_step_x, runtime.raw_max_step_x);
-        dy = clamp(dy, -runtime.raw_max_step_y, runtime.raw_max_step_y);
-        const int applied_advanced_dx = advanced_recoil_pending ? (dx - base_clamped_dx) : 0;
-        const int applied_advanced_dy = advanced_recoil_pending ? (dy - base_clamped_dy) : 0;
+            cmd->target_detected, recoil_trigger_pressed, trigger_will_click, SteadyClock::now(), tracking_legacy_recoil);
+        const auto combined = mixRecoilOutput(runtime, dx, dy,
+            advanced_recoil_pending ? pending_recoil.dx : 0,
+            recoil_step + (advanced_recoil_pending ? pending_recoil.dy : 0));
+        dx = combined.dx;
+        dy = combined.dy;
+        const int applied_advanced_dx = advanced_recoil_pending ? combined.recoil_dx : 0;
+        const int applied_advanced_dy = advanced_recoil_pending ? combined.recoil_dy : 0;
 
         bool movement_sent = false;
         const auto send_start = SteadyClock::now();
@@ -3659,7 +3661,8 @@ void DeltaApp::controlLoop() {
         if (dx == 0 && dy == 0 && !trigger_sent) {
             {
                 std::lock_guard<std::mutex> lock(shared_.mutex);
-                decayEgoMotionStateLocked(shared_);
+                noteCommandDeliveryLocked(shared_,CommandDelivery{.command=*cmd,
+                    .completed_at=send_end_tick, .recoil_dx=combined.recoil_dx, .recoil_dy=combined.recoil_dy});
             }
             if (perf_ && isTargetAimCommand(*cmd)) {
                 recordAimSchedulerPerf(*perf_, false, false, false, false, true, false);
@@ -3684,7 +3687,8 @@ void DeltaApp::controlLoop() {
         if ((dx != 0 || dy != 0) && movement_sent) {
             std::lock_guard<std::mutex> lock(shared_.mutex);
             noteCommandDeliveryLocked(shared_,CommandDelivery{.command=*cmd,.dx=dx,.dy=dy,
-                .completed_at=send_end_tick,.movement_sent=true});
+                .completed_at=send_end_tick,.movement_sent=true,
+                .recoil_dx=combined.recoil_dx,.recoil_dy=combined.recoil_dy});
             if (cmd->target_detected && !cmd->synthetic_recoil) {
                 last_target_send_tick = send_end_tick;
             }

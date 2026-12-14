@@ -35,6 +35,9 @@ struct RecoilRuntimeState {
     int fire_interval_ms = 0;
     int scheduled_dx = 0;
     int scheduled_dy = 0;
+    // Spray progress belongs to the trigger hold, not to a tracked target.
+    double aim_offset_x = 0.0;
+    double aim_offset_y = 0.0;
     int last_applied_dx = 0;
     int last_applied_dy = 0;
     int last_applied_shot_index = 0;
