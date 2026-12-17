@@ -131,6 +131,14 @@ endif()
 
 enable_testing()
 
+add_executable(delta_calibrated_human_motion_tests tests/test_calibrated_human_motion.cpp src/calibrated_control.cpp)
+target_include_directories(delta_calibrated_human_motion_tests PRIVATE include)
+add_test(NAME delta_calibrated_human_motion_tests COMMAND delta_calibrated_human_motion_tests)
+
+add_executable(delta_debug_movement_trail_tests tests/test_debug_movement_trail.cpp)
+target_include_directories(delta_debug_movement_trail_tests PRIVATE include)
+add_test(NAME delta_debug_movement_trail_tests COMMAND delta_debug_movement_trail_tests)
+
 # Replay links the exact same implementation as delta_native. Device adapters
 # are never constructed by DeltaApp::replay; GPU/model assets are not required.
 file(GLOB_RECURSE BENCH_FINGERPRINT_FILES CONFIGURE_DEPENDS

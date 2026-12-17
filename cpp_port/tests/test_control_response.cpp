@@ -6,6 +6,14 @@
 #include "delta/calibrated_control.hpp"
 
 namespace {
+void useCurveOnlyPreset(delta::RuntimeConfig& config) {
+    // Isolate algorithm comparisons from the user's saved startup preset.
+    config.calibrated_human_fitts_enable = config.calibrated_human_overshoot_enable = false;
+    config.calibrated_human_drift_enable = config.calibrated_human_tremor_enable = config.calibrated_human_noise_enable = false;
+    config.calibrated_human_curve_scale = .04F;
+    config.calibrated_human_duration_ms = 220;
+    config.calibrated_human_max_offset_px = 8;
+}
 class CameraCatchupReplay final : public delta::ITrackingReplay {
 public:
     bool aim_change = false;
@@ -38,6 +46,7 @@ private:
 int main() try {
     delta::StaticConfig config;
     delta::RuntimeConfig runtime;
+    useCurveOnlyPreset(runtime);
     runtime.detection_dampening_enable = false;
     runtime.target_guard_enable = false;
     runtime.adaptive_capture_crop_enable = false;
@@ -202,6 +211,167 @@ int main() try {
         runtime.calibrated_pixels_per_count_x = 0;
         if (controller.update(runtime, {{10.F, 0.F}}, at(1120), at(1120), motion).valid)
             throw std::runtime_error("Invalid response calibration must stop output");
+    }
+    {
+        // Production estimator + shared scheduler + 2D delivered camera motion.
+        for (const double gain : {.1, .4, 1.28, 2.0}) {
+            for (const std::uint64_t seed : {1, 17, 42}) {
+                auto candidate = runtime;
+                candidate.calibrated_pixels_per_count_x = float(gain);
+                candidate.calibrated_pixels_per_count_y = float(gain * .5);
+                candidate.sendinput_gain_x = candidate.sendinput_gain_y = 1;
+                candidate.mouse_output_method = delta::MouseOutputMethod::SendInput;
+                candidate.predictive_pid_human_motion_enable = true;
+                candidate.calibrated_human_curve_scale = .06F;
+                delta::bench::ControlResponseOptions options;
+                options.pixels_per_count = gain;
+                options.pixels_per_count_y = gain * .5;
+                options.speed_px_s = 0;
+                options.initial_error_px = 120;
+                options.seed = seed;
+                const auto curved = delta::bench::runControlResponse(config, candidate, options);
+                auto baseline = candidate;
+                baseline.predictive_pid_human_motion_enable = false;
+                const auto straight = delta::bench::runControlResponse(config, baseline, options);
+                std::cout << "human gain=" << gain << " seed=" << seed << " acquisition="
+                          << curved["acquisition"].dump() << '\n';
+                const auto bend = curved["acquisition"]["peak_y_error_px"].get<double>();
+                if (curved["acquisition"]["bend_peak_closed_fraction"].get<double>() > .70)
+                    throw std::runtime_error("Acquisition bend must peak during the approach, before 70% of the distance is closed");
+                if (bend < 1 || bend > 12 ||
+                    curved["summary"]["max_absolute_error_y_px"].get<double>() > 2.1 ||
+                    curved["summary"]["max_absolute_error_px"].get<double>() > 2.1 ||
+                    curved["acquisition"]["first_within_2px_ms"].get<double>() < 0 ||
+                    curved["acquisition"]["first_within_2px_ms"].get<double>() >
+                        straight["acquisition"]["first_within_2px_ms"].get<double>() + 80)
+                    throw std::runtime_error("Curvature must be visible and bounded without sustained jitter or excessive acquisition lag");
+                candidate.calibrated_human_curve_scale = 0;
+                const auto zero = delta::bench::runControlResponse(config, candidate, options);
+                if (zero["movements"] != straight["movements"])
+                    throw std::runtime_error("Zero-strength combined mode must preserve baseline delivery");
+            }
+        }
+    }
+    {
+        for (const double hz : {60., 165., 240.}) {
+            for (const bool reversal : {false, true}) {
+                delta::RuntimeConfig candidate;
+                useCurveOnlyPreset(candidate);
+                candidate.target_guard_enable = candidate.detection_dampening_enable = false;
+                candidate.adaptive_capture_crop_enable = false;
+                candidate.predictive_pid_human_motion_enable = true;
+                candidate.calibrated_pixels_per_count_x = .4F;
+                candidate.calibrated_pixels_per_count_y = .2F;
+                candidate.display_rate_servo_hz = float(hz);
+                delta::bench::ControlResponseOptions options;
+                options.pixels_per_count_y = .2;
+                options.speed_y_px_s = 500;
+                options.reversal = reversal;
+                options.initial_error_px = 100;
+                options.initial_error_y_px = 60;
+                options.cadence_ms = hz == 240 ? 8 : 16;
+                options.observation_delay_ms = hz == 240 ? 5 : 12;
+                const auto run = delta::bench::runControlResponse(config, candidate, options);
+                if (run["summary"]["median_absolute_error_px"].get<double>() > 20 ||
+                    run["summary"]["max_absolute_error_y_px"].get<double>() > 120 ||
+                    run["summary"]["output_ready_fraction"].get<double>() < .99)
+                    throw std::runtime_error("Combined mode must retain diagonal following across cadence and reversals");
+                options.dropout_start = 120;
+                options.dropout_frames = 20;
+                const auto missing = delta::bench::runControlResponse(config, candidate, options);
+                const double deadline = 119 * options.cadence_ms + candidate.command_max_observation_age_ms;
+                for (const auto& move : missing["movements"])
+                    if (move["time_ms"].get<double>() > deadline &&
+                        move["time_ms"].get<double>() < 140 * options.cadence_ms)
+                        throw std::runtime_error("Combined mode must stop both axes by the loss deadline");
+            }
+        }
+    }
+    {
+        delta::RuntimeConfig candidate;
+        useCurveOnlyPreset(candidate);
+        candidate.target_guard_enable = candidate.detection_dampening_enable = false;
+        candidate.adaptive_capture_crop_enable = false;
+        candidate.predictive_pid_human_motion_enable = true;
+        candidate.calibrated_pixels_per_count_x = .1F;
+        candidate.calibrated_pixels_per_count_y = .1F;
+        candidate.calibrated_human_duration_ms = 400;
+        candidate.predictive_pid_human_fitts_a_ms = 100;
+        candidate.predictive_pid_human_fitts_b_ms = 180;
+        candidate.predictive_pid_human_overshoot_probability = 1;
+        candidate.predictive_pid_human_ou_sigma = 3;
+        candidate.predictive_pid_human_tremor_amplitude_px = .8F;
+        candidate.predictive_pid_human_signal_noise = 1;
+        delta::bench::ControlResponseOptions options;
+        options.speed_px_s = 0;
+        options.initial_error_px = 120;
+        options.pixels_per_count = .1;
+        options.seed = 17;
+        const auto baseline = delta::bench::runControlResponse(config, candidate, options);
+        for (const auto feature : {&delta::RuntimeConfig::calibrated_human_fitts_enable,
+                                  &delta::RuntimeConfig::calibrated_human_overshoot_enable,
+                                  &delta::RuntimeConfig::calibrated_human_drift_enable,
+                                  &delta::RuntimeConfig::calibrated_human_tremor_enable,
+                                  &delta::RuntimeConfig::calibrated_human_noise_enable}) {
+            auto enabled = candidate;
+            enabled.*feature = true;
+            const auto run = delta::bench::runControlResponse(config, enabled, options);
+            if (run["movements"] == baseline["movements"])
+                throw std::runtime_error("Each enabled calibrated human-motion feature must affect delivered movement");
+            if (run["summary"]["max_absolute_error_px"].get<double>() > 2.1 ||
+                run["summary"]["max_absolute_error_y_px"].get<double>() > 2.1)
+                throw std::runtime_error("Acquisition variation must settle without persistent jitter");
+            if (feature == &delta::RuntimeConfig::calibrated_human_overshoot_enable) {
+                double smallest_error = 0;
+                for (const auto& sample : run["samples"])
+                    if (sample["time_ms"].get<double>() < 500)
+                        smallest_error = std::min(smallest_error, sample["error_px"].get<double>());
+                if (smallest_error > -.5) throw std::runtime_error("Enabled overreach must cross the target before correcting");
+            }
+        }
+        candidate.calibrated_human_fitts_enable = candidate.calibrated_human_overshoot_enable = true;
+        candidate.calibrated_human_drift_enable = candidate.calibrated_human_tremor_enable = candidate.calibrated_human_noise_enable = true;
+        const auto combined = delta::bench::runControlResponse(config, candidate, options);
+        if (combined["summary"]["max_absolute_error_px"].get<double>() > 2.1 ||
+            combined["summary"]["max_absolute_error_y_px"].get<double>() > 2.1 ||
+            combined["acquisition"]["first_within_2px_ms"].get<double>() < 0 ||
+            combined["acquisition"]["first_within_2px_ms"].get<double>() >
+                baseline["acquisition"]["first_within_2px_ms"].get<double>() + 160)
+            throw std::runtime_error("Combined variation must settle within its acquisition budget");
+        const auto repeat = delta::bench::runControlResponse(config, candidate, options);
+        if (combined["movements"] != repeat["movements"])
+            throw std::runtime_error("Combined delivered output must be reproducible");
+        candidate.predictive_pid_human_sample_interval_ms = 20;
+        if (delta::bench::runControlResponse(config, candidate, options)["movements"] == combined["movements"])
+            throw std::runtime_error("Variation sample interval must affect variation without pausing dispatch");
+        for (const double gain : {.4, 1.28, 2.0}) {
+            candidate.calibrated_pixels_per_count_x = float(gain);
+            candidate.calibrated_pixels_per_count_y = float(gain * .5);
+            options.pixels_per_count = gain;
+            options.pixels_per_count_y = gain * .5;
+            const auto stationary = delta::bench::runControlResponse(config, candidate, options);
+            if (stationary["summary"]["max_absolute_error_px"].get<double>() > 3 ||
+                stationary["summary"]["max_absolute_error_y_px"].get<double>() > 3)
+                throw std::runtime_error("Combined variations must settle with unequal calibration gains");
+            options.speed_px_s = 1500;
+            options.speed_y_px_s = 500;
+            options.reversal = true;
+            options.dropout_start = 120;
+            options.dropout_frames = 20;
+            const auto moving = delta::bench::runControlResponse(config, candidate, options);
+            const double deadline = 119 * options.cadence_ms + candidate.command_max_observation_age_ms;
+            for (const auto& move : moving["movements"])
+                if (move["time_ms"].get<double>() > deadline && move["time_ms"].get<double>() < 140 * options.cadence_ms)
+                    throw std::runtime_error("All optional features must preserve the loss deadline");
+            for (const auto& sample : moving["samples"])
+                if (sample["time_ms"].get<double>() > 6000 &&
+                    std::hypot(sample["error_px"].get<double>(), sample["error_y_px"].get<double>()) > 20)
+                    throw std::runtime_error("All optional features must recover diagonal following after reversal");
+            options.speed_px_s = options.speed_y_px_s = 0;
+            options.reversal = false;
+            options.dropout_start = -1;
+            options.dropout_frames = 0;
+        }
     }
     return 0;
 } catch (const std::exception& error) {

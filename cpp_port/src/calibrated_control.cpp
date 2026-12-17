@@ -31,11 +31,13 @@ std::optional<std::array<double, 2>> DeliveredMotionHistory::between(SteadyClock
     return result;
 }
 void CalibratedController::reset() {
+    ++reference_epoch_;
     previous_source_ = {};
     previous_error_ = {};
     velocity_ = {};
 }
 void CalibratedController::reanchorAimPoint() {
+    ++reference_epoch_;
     previous_source_ = {};
     previous_error_ = {};
     // Retain translational velocity when only the aim point changes.

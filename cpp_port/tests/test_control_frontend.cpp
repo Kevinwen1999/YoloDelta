@@ -65,11 +65,23 @@ int main() try {
     const auto page = request(config.frontend_port, "/");
     for (const auto* key :
          {"calibrated_control_enable", "calibrated_pixels_per_count_x", "calibrated_pixels_per_count_y",
-          "calibrated_response_time_s", "calibrated_response_delay_ms", "legacy_recoil_output_enable"})
+          "calibrated_response_time_s", "calibrated_response_delay_ms", "legacy_recoil_output_enable",
+          "calibrated_human_curve_scale", "calibrated_human_duration_ms", "calibrated_human_max_offset_px",
+          "calibrated_human_fitts_enable", "calibrated_human_overshoot_enable", "calibrated_human_drift_enable",
+          "calibrated_human_tremor_enable", "calibrated_human_noise_enable"})
         if (page.find(std::string("k:\"") + key + "\"") == std::string::npos)
             throw std::runtime_error("Missing frontend control");
     if (store.snapshot().legacy_recoil_output_enable)
         throw std::runtime_error("Legacy recoil output must default off");
+    if (store.snapshot().predictive_pid_human_motion_enable)
+        throw std::runtime_error("The captured motion preset must keep the master switch off at startup");
+    if (!store.snapshot().calibrated_human_fitts_enable || !store.snapshot().calibrated_human_overshoot_enable ||
+        !store.snapshot().calibrated_human_drift_enable || !store.snapshot().calibrated_human_tremor_enable ||
+        !store.snapshot().calibrated_human_noise_enable)
+        throw std::runtime_error("Optional feature defaults must retain the captured live preset");
+    if (page.find("g:\"Calibrated Human Motion\",k:\"predictive_pid_human_motion_enable\"") == std::string::npos ||
+        page.find("l:\"Acquisition Timeout (ms)\"") == std::string::npos)
+        throw std::runtime_error("The human-motion toggle and progress-based controls must be discoverable together");
     const auto result = request(
         config.frontend_port, "/api/pid",
         R"({"legacy_recoil_output_enable":true,"calibrated_control_enable":true,"calibrated_pixels_per_count_x":0.1,"calibrated_pixels_per_count_y":0.2,"calibrated_response_time_s":0.06,"calibrated_response_delay_ms":9})");
@@ -83,8 +95,25 @@ int main() try {
         payload["config"]["calibrated_response_time_s"] != .06 ||
         payload["config"]["calibrated_response_delay_ms"] != 9)
         throw std::runtime_error("Frontend changes must reach runtime and round-trip through the API");
+    const auto human_result = request(config.frontend_port, "/api/pid",
+        R"({"tracking_strategy":"predictive_pid","predictive_pid_human_motion_enable":true,"calibrated_human_curve_scale":0.06,"calibrated_human_duration_ms":240,"calibrated_human_max_offset_px":6})");
+    const auto human = nlohmann::json::parse(human_result.substr(human_result.find("\r\n\r\n") + 4));
+    if (human["config"]["calibrated_human_curve_scale"] != .06 ||
+        human["config"]["calibrated_human_duration_ms"] != 240 ||
+        human["config"]["calibrated_human_max_offset_px"] != 6 ||
+        human["status"]["human_motion_mode"] != "calibrated acquisition")
+        throw std::runtime_error("Combined-mode controls and status must round-trip");
+    const auto advanced_result = request(config.frontend_port, "/api/pid",
+        R"({"calibrated_human_fitts_enable":true,"calibrated_human_overshoot_enable":true,"calibrated_human_drift_enable":true,"calibrated_human_tremor_enable":true,"calibrated_human_noise_enable":true})");
+    const auto advanced = nlohmann::json::parse(advanced_result.substr(advanced_result.find("\r\n\r\n") + 4));
+    for (const auto* key : {"calibrated_human_fitts_enable", "calibrated_human_overshoot_enable",
+                           "calibrated_human_drift_enable", "calibrated_human_tremor_enable", "calibrated_human_noise_enable"})
+        if (advanced["config"][key] != true) throw std::runtime_error("Advanced calibrated toggles must round-trip");
     for (const auto* invalid :
          {R"({"calibrated_pixels_per_count_x":0})", R"({"calibrated_response_time_s":0.001})",
+          R"({"calibrated_human_curve_scale":0.2})", R"({"calibrated_human_duration_ms":0})",
+          R"({"calibrated_human_max_offset_px":13})", R"({"calibrated_human_curve_scale":"bad"})",
+          R"({"calibrated_human_fitts_enable":"true"})", R"({"calibrated_human_drift_enable":1})",
           R"({"calibrated_response_delay_ms":51})"})
         if (request(config.frontend_port, "/api/pid", invalid).find("400 Bad Request") == std::string::npos)
             throw std::runtime_error("Invalid calibration must be rejected");

@@ -63,6 +63,10 @@ RuntimeConfig runtimeFromJson(const Json& input) {
         || config.calibrated_response_time_s < .02F || config.calibrated_response_time_s > 1
         || config.calibrated_response_delay_ms<0 || config.calibrated_response_delay_ms>50)
         throw std::invalid_argument("Invalid calibrated response: pixels/count .001..100, response time .02..1s");
+    if (config.calibrated_human_curve_scale < 0 || config.calibrated_human_curve_scale > .15F ||
+        config.calibrated_human_duration_ms < 120 || config.calibrated_human_duration_ms > 400 ||
+        config.calibrated_human_max_offset_px < 0 || config.calibrated_human_max_offset_px > 12)
+        throw std::invalid_argument("Invalid calibrated human-motion curve bounds");
     return config;
 }
 

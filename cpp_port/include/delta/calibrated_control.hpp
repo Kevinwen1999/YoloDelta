@@ -65,6 +65,7 @@ class CalibratedController {
 public:
     void reset();
     void reanchorAimPoint();
+    std::uint64_t referenceEpoch() const { return reference_epoch_; }
     CalibratedControlResult update(const RuntimeConfig& config,
                                    std::optional<std::pair<float, float>> accepted_error,
                                    SteadyClock::time_point source_time, SteadyClock::time_point now,
@@ -73,5 +74,6 @@ public:
 private:
     SteadyClock::time_point previous_source_{};
     std::array<double, 2> previous_error_{}, velocity_{};
+    std::uint64_t reference_epoch_ = 1;
 };
 }  // namespace delta

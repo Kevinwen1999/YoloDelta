@@ -15,6 +15,7 @@ public:
     virtual void stop() = 0;
     virtual void setEnabled(bool enabled) = 0;
     virtual void publish(DebugPreviewSnapshot snapshot) = 0;
+    virtual void noteMovement(int dx, int dy) = 0;
 };
 
 std::unique_ptr<DebugOverlayWindow> makeDebugOverlayWindow(const StaticConfig& config);

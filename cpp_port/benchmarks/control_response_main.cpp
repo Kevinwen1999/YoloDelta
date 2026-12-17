@@ -23,6 +23,14 @@ int main(int argc, char** argv) {
                 output = value;
             else if (key == "--gain")
                 options.pixels_per_count = std::stod(value);
+            else if (key == "--gain-y")
+                options.pixels_per_count_y = std::stod(value);
+            else if (key == "--speed-y")
+                options.speed_y_px_s = std::stod(value);
+            else if (key == "--initial-error-y")
+                options.initial_error_y_px = std::stod(value);
+            else if (key == "--seed")
+                options.seed = std::stoull(value);
             else if (key == "--delay-ms")
                 options.observation_delay_ms = std::stod(value);
             else if (key == "--transport-delay-ms")
@@ -52,6 +60,10 @@ int main(int argc, char** argv) {
             !std::isfinite(options.observation_delay_ms) || !std::isfinite(options.pixels_per_count) ||
             !std::isfinite(options.transport_delay_ms) || options.transport_delay_ms<0 || options.transport_delay_ms>50 ||
             !std::isfinite(options.speed_px_s) || !std::isfinite(options.initial_error_px) ||
+            !std::isfinite(options.pixels_per_count_y) || options.pixels_per_count_y < 0 ||
+            !std::isfinite(options.speed_y_px_s) || std::abs(options.speed_y_px_s) > 6000 ||
+            !std::isfinite(options.initial_error_y_px) || std::abs(options.initial_error_y_px) > 500 ||
+            options.seed == 0 || options.seed > 0xffffffffULL ||
             std::abs(options.initial_error_px) > 500 || std::abs(options.speed_px_s) > 6000 ||
             options.cadence_ms < 1 || options.cadence_ms > 50 || options.pixels_per_count <= 0 ||
             options.observation_delay_ms < 0 || options.observation_delay_ms > options.cadence_ms ||

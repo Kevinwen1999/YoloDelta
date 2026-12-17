@@ -262,6 +262,17 @@ struct RuntimeConfig {
     float calibrated_pixels_per_count_y = 1.0F;
     float calibrated_response_time_s = 0.080F;
     float calibrated_response_delay_ms = 0.0F;
+    // Captured live human-motion preset (2026-12-17). Optional features are
+    // prepared here; the master predictive_pid_human_motion_enable stays off.
+    float calibrated_human_curve_scale = 0.15F;
+    // Legacy JSON key retained; now bounds acquisition lifetime, not curve phase.
+    float calibrated_human_duration_ms = 400.0F;
+    float calibrated_human_max_offset_px = 12.0F;
+    bool calibrated_human_fitts_enable = true;
+    bool calibrated_human_overshoot_enable = true;
+    bool calibrated_human_drift_enable = true;
+    bool calibrated_human_tremor_enable = true;
+    bool calibrated_human_noise_enable = true;
     float predictive_pid_ki = 0.0F;
     float predictive_pid_kd = 0.01F;
     float predictive_pid_pred_weight_x = 0.6F;
@@ -295,10 +306,10 @@ struct RuntimeConfig {
     float predictive_pid_human_target_width_px = 10.0F;
     float predictive_pid_human_overshoot_probability = 0.15F;
     float predictive_pid_human_curvature_scale = 0.012F;
-    float predictive_pid_human_ou_sigma = 0.2F;
+    float predictive_pid_human_ou_sigma = 0.5F;
     float predictive_pid_human_tremor_amplitude_px = 0.15F;
     float predictive_pid_human_signal_noise = 0.02F;
-    float predictive_pid_human_sample_interval_ms = 3.4F;
+    float predictive_pid_human_sample_interval_ms = 8.0F;
     float sticky_bias_px = 800.0F;
     bool target_association_enable = false;
     float target_association_min_iou = 0.08F;

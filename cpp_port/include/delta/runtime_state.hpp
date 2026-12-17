@@ -136,6 +136,10 @@ struct DisplayRateServoState {
     SystemClock::time_point capture_time{};
     std::uint64_t source_id=0;
     SteadyClock::time_point observation_time{},expires_at{};
+    float calibrated_error_x = 0, calibrated_error_y = 0;
+    float calibrated_target_width = 0;
+    std::uint64_t calibrated_reference_epoch = 0, calibrated_reference_seed = 1;
+    bool calibrated_reference_fresh = false;
 };
 
 struct SharedState {
@@ -161,6 +165,9 @@ struct SharedState {
     float predictive_pid_latency_ms = 0.0F;
     float predictive_pid_horizon_ms = 0.0F;
     bool predictive_pid_deadzone_active = false;
+    bool calibrated_human_curve_active = false;
+    float calibrated_human_offset_x = 0, calibrated_human_offset_y = 0;
+    float calibrated_human_progress = 1;
     bool target_association_enable = false;
     int target_association_active_id = -1;
     int target_association_track_count = 0;

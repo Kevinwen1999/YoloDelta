@@ -1,4 +1,5 @@
 #include "delta/debug_overlay.hpp"
+#include "delta/debug_movement_trail.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -116,6 +117,7 @@ public:
             std::lock_guard<std::mutex> lock(snapshot_mutex_);
             snapshot_ = {};
             sequence_ = 0;
+            movement_trail_.clear();
         }
     }
 
@@ -126,6 +128,7 @@ public:
             if (!enabled_) {
                 snapshot_ = {};
                 sequence_ = 0;
+                movement_trail_.clear();
             }
         }
 
@@ -156,6 +159,13 @@ public:
         }
         if (hwnd != nullptr) {
             PostMessageW(hwnd, kOverlaySyncMessage, 0, 0);
+        }
+    }
+
+    void noteMovement(int dx, int dy) override {
+        std::lock_guard<std::mutex> lock(snapshot_mutex_);
+        if (enabled_ && !init_failed_) {
+            movement_trail_.note(dx, dy, DebugMovementTrail::Clock::now());
         }
     }
 
@@ -654,6 +664,26 @@ private:
 
         ImDrawList* draw_list = ImGui::GetForegroundDrawList();
         const ImVec2 center(display_size.x * 0.5F, display_size.y * 0.5F);
+        DebugMovementTrail trail;
+        const auto now = DebugMovementTrail::Clock::now();
+        {
+            std::lock_guard<std::mutex> lock(snapshot_mutex_);
+            movement_trail_.prune(now);
+            trail = movement_trail_;
+        }
+        const auto& points = trail.points();
+        for (std::size_t i = 1; i < points.size(); ++i) {
+            const float age = std::chrono::duration<float>(now - points[i - 1].at).count();
+            const float opacity = std::clamp(1.0F - age / 1.5F, 0.0F, 1.0F);
+            draw_list->AddLine(
+                ImVec2(center.x + static_cast<float>(points[i - 1].x), center.y + static_cast<float>(points[i - 1].y)),
+                ImVec2(center.x + static_cast<float>(points[i].x), center.y + static_cast<float>(points[i].y)),
+                IM_COL32(99, 210, 255, static_cast<int>(230 * opacity)), 2.0F);
+        }
+        if (points.size() > 1) {
+            draw_list->AddText(ImVec2(center.x + 10, center.y + 10),
+                IM_COL32(99, 210, 255, 210), "Aim output trail (counts)");
+        }
         draw_list->AddCircleFilled(center, 2.5F, IM_COL32(8, 12, 15, 220), 8);
         draw_list->AddCircleFilled(center, 1.5F, IM_COL32(255, 255, 255, 230), 8);
     }
@@ -684,6 +714,7 @@ private:
     StaticConfig config_{};
     std::mutex snapshot_mutex_;
     DebugPreviewSnapshot snapshot_{};
+    DebugMovementTrail movement_trail_;
     bool enabled_ = false;
     std::uint64_t sequence_ = 0;
 
@@ -711,6 +742,7 @@ public:
     void stop() override {}
     void setEnabled(bool) override {}
     void publish(DebugPreviewSnapshot) override {}
+    void noteMovement(int, int) override {}
 };
 
 #else
@@ -721,6 +753,7 @@ public:
     void stop() override {}
     void setEnabled(bool) override {}
     void publish(DebugPreviewSnapshot) override {}
+    void noteMovement(int, int) override {}
 };
 
 #endif

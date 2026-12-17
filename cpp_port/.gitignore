@@ -14,6 +14,8 @@
 /build-cuda-*/
 /third_party/
 /tests/*
+!/tests/test_debug_movement_trail.cpp
+!/tests/test_calibrated_human_motion.cpp
 !/tests/test_recoil_tracking.cpp
 !/tests/test_recoil_aim_offset.cpp
 !/tests/fixtures/

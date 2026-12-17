@@ -421,6 +421,14 @@ bool pidRuntimeSettingsChanged(const RuntimeConfig& lhs, const RuntimeConfig& rh
         || lhs.calibrated_pixels_per_count_y != rhs.calibrated_pixels_per_count_y
         || lhs.calibrated_response_time_s != rhs.calibrated_response_time_s
         || lhs.calibrated_response_delay_ms != rhs.calibrated_response_delay_ms
+        || lhs.calibrated_human_curve_scale != rhs.calibrated_human_curve_scale
+        || lhs.calibrated_human_duration_ms != rhs.calibrated_human_duration_ms
+        || lhs.calibrated_human_max_offset_px != rhs.calibrated_human_max_offset_px
+        || lhs.calibrated_human_fitts_enable != rhs.calibrated_human_fitts_enable
+        || lhs.calibrated_human_overshoot_enable != rhs.calibrated_human_overshoot_enable
+        || lhs.calibrated_human_drift_enable != rhs.calibrated_human_drift_enable
+        || lhs.calibrated_human_tremor_enable != rhs.calibrated_human_tremor_enable
+        || lhs.calibrated_human_noise_enable != rhs.calibrated_human_noise_enable
         || lhs.display_rate_servo_enable != rhs.display_rate_servo_enable
         || lhs.mouse_output_method != rhs.mouse_output_method
         || lhs.sendinput_gain_x != rhs.sendinput_gain_x
@@ -1406,6 +1414,8 @@ void DeltaApp::inferenceLoop(ITrackingReplay* replay) {
         LegacyPidAxisState legacy_pid_y{};
         PredictivePidController predictive_pid{};
         CalibratedController calibrated_controller{};
+        const std::uint64_t reference_seed = replay ? replay->randomSeed()
+            : static_cast<std::uint64_t>(SteadyClock::now().time_since_epoch().count());
         SigmaDriftShaper sigma_drift{};
 
         RuntimeConfig runtime = runtime_store_.snapshot();
@@ -3041,6 +3051,12 @@ void DeltaApp::inferenceLoop(ITrackingReplay* replay) {
                     .source_id = source_id,
                     .observation_time = last_measurement_tick,
                     .expires_at = prediction_deadline,
+                    .calibrated_error_x = predicted_x - center.first,
+                    .calibrated_error_y = aim_y - center.second,
+                    .calibrated_target_width = std::max(1.0F, std::min(last_box_w, last_box_h)),
+                    .calibrated_reference_epoch = calibrated_controller.referenceEpoch(),
+                    .calibrated_reference_seed = reference_seed,
+                    .calibrated_reference_fresh = selected_detection,
                 };
                 shared_.tracking_strategy = trackingStrategyName(runtime.tracking_strategy);
             }
@@ -3433,6 +3449,13 @@ void DeltaApp::controlLoop() {
         const auto command_wake_system = SystemClock::now();
         auto schedule = aim_scheduler.step(command_wake_tick,command_wake_system,
             std::move(incoming_cmd),servo,runtime,target_send_hz,target_command_allowed,target_engage_active);
+        if (schedule.budget_due || !target_scheduler_active) {
+            std::lock_guard<std::mutex> lock(shared_.mutex);
+            shared_.calibrated_human_curve_active = schedule.human_reference.active;
+            shared_.calibrated_human_offset_x = static_cast<float>(schedule.human_reference.x);
+            shared_.calibrated_human_offset_y = static_cast<float>(schedule.human_reference.y);
+            shared_.calibrated_human_progress = static_cast<float>(schedule.human_reference.progress);
+        }
         std::optional<CommandPacket> cmd = std::move(schedule.command);
         const bool deferred_target_command=schedule.deferred;
         if (perf_) {
@@ -3606,6 +3629,9 @@ void DeltaApp::controlLoop() {
         if (!commandFreshAt(*cmd,send_start,runtime.command_max_observation_age_ms)) continue;
         if (dx != 0 || dy != 0) {
             movement_sent = input_sender_->sendRelative(dx, dy);
+            if (movement_sent && runtime.debug_overlay_enable && debug_overlay_) {
+                debug_overlay_->noteMovement(dx, dy);
+            }
         }
         bool trigger_sent = false;
         if (trigger_will_click) {

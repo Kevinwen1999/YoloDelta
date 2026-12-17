@@ -2,6 +2,7 @@
 #include "delta/core.hpp"
 #include "delta/config.hpp"
 #include "delta/runtime_state.hpp"
+#include "delta/calibrated_acquisition_reference.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -91,11 +92,12 @@ struct AimScheduleResult {
     bool queued=false;
     bool deferred=false;
     bool zero_servo=false;
+    CalibratedAcquisitionReference::Sample human_reference{};
 };
 
 class AimCommandScheduler {
 public:
-    void reset() { pending_.reset();next_tick_={};carry_x_=carry_y_=0.0; }
+    void reset() { pending_.reset();next_tick_={};carry_x_=carry_y_=0.0;reference_.reset(); }
     SteadyClock::time_point deadline(SteadyClock::time_point now, bool active,
                                     SteadyClock::duration idle_wait) {
         if (!active) { next_tick_={};return now+idle_wait; }
@@ -115,11 +117,21 @@ public:
             reset();calibration_changed_at_=now;
         }
         last_calibrated_=calibrated;last_calibration_=calibration;
+        const std::array<float,4> human_config{float(runtime.predictive_pid_human_motion_enable),
+            runtime.calibrated_human_curve_scale, runtime.calibrated_human_duration_ms,
+            runtime.calibrated_human_max_offset_px};
+        const auto variations = calibratedMotionVariations(runtime);
+        if (human_config != last_human_config_ || variations != last_variations_) {
+            reference_.reset();reference_changed_at_=now;
+        }
+        last_human_config_ = human_config;
+        last_variations_ = variations;
         const bool sigma=!calibrated && runtime.tracking_strategy==TrackingStrategy::PredictivePid
             && runtime.pid_enable && runtime.predictive_pid_human_motion_enable;
         const bool enabled=runtime.display_rate_servo_enable && !sigma;
         if (!enabled || !target_allowed) reset();
         const bool active=enabled && target_allowed && engaged;
+        if (!active) reference_.reset();
         const double interval_s=1.0/std::clamp(send_hz,1.0,1000.0);
         const auto interval=std::max(SteadyClock::duration{1},
             std::chrono::duration_cast<SteadyClock::duration>(std::chrono::duration<double>(interval_s)));
@@ -154,8 +166,32 @@ public:
             if (servo.valid && servo.updated_at>=calibration_changed_at_
                 && engaged && result.budget_due && age<=max_age && age<=0.10) {
                 const double dt=std::min(interval_s,0.05);
-                const double move_x=servo.velocity_x*dt+0.5*servo.acceleration_x*dt*dt+carry_x_;
-                const double move_y=servo.velocity_y*dt+0.5*servo.acceleration_y*dt*dt+carry_y_;
+                double rate_x=servo.velocity_x, rate_y=servo.velocity_y;
+                if (calibrated && runtime.predictive_pid_human_motion_enable) {
+                    if (servo.calibrated_reference_fresh && servo.updated_at>=reference_changed_at_) {
+                        reference_.begin(servo.calibrated_reference_epoch, servo.calibrated_reference_seed, now,
+                            servo.calibrated_error_x, servo.calibrated_error_y, servo.calibrated_target_width,
+                            runtime.calibrated_human_curve_scale, runtime.calibrated_human_duration_ms,
+                            runtime.calibrated_human_max_offset_px, variations);
+                    }
+                    result.human_reference = reference_.sample(now, servo.calibrated_error_x, servo.calibrated_error_y);
+                    const auto& bend = result.human_reference;
+                    // Reference tracking: v + (e-b)/tau - b'. The base rate
+                    // already contains v+e/tau; feedback counts the full output.
+                    const double gx=runtime.calibrated_pixels_per_count_x, gy=runtime.calibrated_pixels_per_count_y;
+                    const double tau=runtime.calibrated_response_time_s;
+                    if (std::isfinite(gx) && gx>=.001 && gx<=100 &&
+                        std::isfinite(gy) && gy>=.001 && gy<=100 &&
+                        std::isfinite(tau) && tau>=.02 && tau<=1) {
+                        const double acquisition_tau = tau * bend.correction_scale;
+                        rate_x += (servo.calibrated_error_x * (1/acquisition_tau - 1/tau)
+                            - bend.rate_x - bend.x/acquisition_tau)/gx;
+                        rate_y += (servo.calibrated_error_y * (1/acquisition_tau - 1/tau)
+                            - bend.rate_y - bend.y/acquisition_tau)/gy;
+                    }
+                }
+                const double move_x=rate_x*dt+0.5*servo.acceleration_x*dt*dt+carry_x_;
+                const double move_y=rate_y*dt+0.5*servo.acceleration_y*dt*dt+carry_y_;
                 const int rounded_x=static_cast<int>(std::lround(move_x));
                 const int rounded_y=static_cast<int>(std::lround(move_y));
                 const int dx=std::clamp(rounded_x,-runtime.raw_max_step_x,runtime.raw_max_step_x);
@@ -173,7 +209,10 @@ public:
                         .expires_at=servo.expires_at};
                     result.servo=true;
                 } else result.zero_servo=true;
-            } else if (!servo.valid || !engaged || age>max_age) carry_x_=carry_y_=0.0;
+            } else if (!servo.valid || !engaged || age>max_age) {
+                carry_x_=carry_y_=0.0;
+                reference_.cancel();
+            }
         }
         // Leave one configured send interval for delivery/wake variation. This
         // applies only to explicit prediction deadlines; ordinary selection and
@@ -186,6 +225,8 @@ public:
             && now+delivery_budget>result.command->expires_at) {
             result.rejected_prediction=result.command;result.command.reset();
             result.fresh=false;result.servo=false;carry_x_=carry_y_=0;
+            reference_.cancel();
+            result.human_reference = {};
         }
         return result;
     }
@@ -196,5 +237,9 @@ private:
     bool last_calibrated_=false;
     std::array<float,7> last_calibration_{};
     SteadyClock::time_point calibration_changed_at_{};
+    CalibratedAcquisitionReference reference_;
+    SteadyClock::time_point reference_changed_at_{};
+    std::array<float,4> last_human_config_{};
+    CalibratedMotionVariationConfig last_variations_{};
 };
 }

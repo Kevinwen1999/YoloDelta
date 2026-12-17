@@ -121,6 +121,8 @@ The `vs2022-cuda-probe` preset now also builds `delta_native` with the CUDA pipe
 - Use `Insert` to stop the app.
 - `XBUTTON2` toggles mode, `F4` toggles head/body class, `F5` toggles the async `XBUTTON1`-held configurable sequence loop, `F6` toggles left-hold engage, `F7` toggles recoil fallback, and `F8` toggles triggerbot.
 - Toggle beeps now mirror the Python version.
+- Calibrated Control can run with **Enable Human Motion**, located in **Calibrated Human Motion**. The bend follows observed acquisition progress and straightens near the target. The saved live preset uses scale `0.15`, timeout `400 ms`, bend limit `12 px`, and all optional feature switches prepared; the master **Enable Human Motion** defaults off. Timeout limits the curve's lifetime rather than setting its peak time. Optional Fitts timing, overshoot/correction, drift, tremor and noise use **Shared Human Motion Tuning** and retain display-rate output. See [the saved preset, feature tuning and limits](docs/calibrated-human-motion-features.md) and [the design and validation notes](docs/calibrated-human-motion-plan.md).
+- Enable **Debug Overlay** in the frontend to see a cyan aim output trail ending at the white screen-center marker. It fades over 1.5 seconds and clears when the overlay is disabled. The trail includes successfully sent aim and recoil commands, drawn at one overlay pixel per output count before backend gain/step transforms; it visualizes the commanded curve, not measured camera motion or manual mouse input.
 - Periodic `[PERF]` logs are emitted from the native runtime for benchmarking.
 
 Current scope:
